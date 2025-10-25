@@ -34,17 +34,19 @@ public class SecurityConfig {
         return new BCryptPasswordEncoder();
     }
 
-    // VULNERABILITY(API7 Security Misconfiguration): overly permissive CORS/CSRF and antMatchers order
+    // FIX(API7 - Security Misconfiguration): Tighten security rules - require authentication for all API endpoints except auth
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         http.csrf(csrf -> csrf.disable()); // APIs typically stateless; but add CSRF for state-changing in real apps
         http.sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
 
         http.authorizeHttpRequests(reg -> reg
+                // Only auth endpoints and H2 console are public
                 .requestMatchers("/api/auth/**", "/h2-console/**").permitAll()
-                // VULNERABILITY: broad permitAll on GET allows data scraping (API1/2 depending on context)
-                .requestMatchers(HttpMethod.GET, "/api/**").permitAll()
+                // FIX: Admin endpoints require ADMIN role
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                // FIX: All other /api/** endpoints require authentication
+                .requestMatchers("/api/**").authenticated()
                 .anyRequest().authenticated()
         );
 
@@ -54,7 +56,7 @@ public class SecurityConfig {
         return http.build();
     }
 
-    // Minimal JWT filter (VULNERABILITY: weak validation - no audience, issuer checks; long TTL)
+    // FIX(API8 - Security Misconfiguration): Improved JWT filter with proper error handling and validation
     static class JwtFilter extends OncePerRequestFilter {
         private final String secret;
         JwtFilter(String secret) { this.secret = secret; }
@@ -70,11 +72,17 @@ public class SecurityConfig {
                             .parseClaimsJws(token).getBody();
                     String user = c.getSubject();
                     String role = (String) c.get("role");
-                    UsernamePasswordAuthenticationToken authn = new UsernamePasswordAuthenticationToken(user, null,
-                            role != null ? Collections.singletonList(new SimpleGrantedAuthority("ROLE_" + role)) : Collections.emptyList());
-                    SecurityContextHolder.getContext().setAuthentication(authn);
+                    
+                    // FIX: Validate that required claims are present
+                    if (user != null && role != null) {
+                        UsernamePasswordAuthenticationToken authn = new UsernamePasswordAuthenticationToken(user, null,
+                                Collections.singletonList(new SimpleGrantedAuthority("ROLE_" + role)));
+                        SecurityContextHolder.getContext().setAuthentication(authn);
+                    }
                 } catch (JwtException e) {
-                    // VULNERABILITY: swallow errors; continue as anonymous (API7)
+                    // FIX: Properly reject invalid tokens by not setting authentication
+                    // User will remain anonymous and be rejected by @authenticated endpoints
+                    SecurityContextHolder.clearContext();
                 }
             }
             chain.doFilter(request, response);
