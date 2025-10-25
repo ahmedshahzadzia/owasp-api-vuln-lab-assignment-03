@@ -18,8 +18,11 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.filter.OncePerRequestFilter;
 import io.jsonwebtoken.*;
+import io.jsonwebtoken.security.Keys;
 
+import javax.crypto.SecretKey;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
 @Configuration
@@ -27,6 +30,12 @@ public class SecurityConfig {
 
     @Value("${app.jwt.secret}")
     private String secret;
+
+    @Value("${app.jwt.issuer}")
+    private String issuer;
+
+    @Value("${app.jwt.audience}")
+    private String audience;
 
     // FIX(API2 - Broken Authentication): Add BCrypt password encoder for secure password hashing
     @Bean
@@ -52,14 +61,21 @@ public class SecurityConfig {
 
         http.headers(h -> h.frameOptions(f -> f.disable())); // allow H2 console
 
-        http.addFilterBefore(new JwtFilter(secret), org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter.class);
+        http.addFilterBefore(new JwtFilter(secret, issuer, audience), org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 
-    // FIX(API8 - Security Misconfiguration): Improved JWT filter with proper error handling and validation
+    // FIX(API8 - Security Misconfiguration): Improved JWT filter with proper error handling, issuer/audience validation
     static class JwtFilter extends OncePerRequestFilter {
         private final String secret;
-        JwtFilter(String secret) { this.secret = secret; }
+        private final String issuer;
+        private final String audience;
+        
+        JwtFilter(String secret, String issuer, String audience) {
+            this.secret = secret;
+            this.issuer = issuer;
+            this.audience = audience;
+        }
 
         @Override
         protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
@@ -68,8 +84,17 @@ public class SecurityConfig {
             if (auth != null && auth.startsWith("Bearer ")) {
                 String token = auth.substring(7);
                 try {
-                    Claims c = Jwts.parserBuilder().setSigningKey(secret.getBytes()).build()
-                            .parseClaimsJws(token).getBody();
+                    SecretKey key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+                    
+                    // FIX: Validate issuer and audience during parsing
+                    Claims c = Jwts.parserBuilder()
+                            .setSigningKey(key)
+                            .requireIssuer(issuer)
+                            .requireAudience(audience)
+                            .build()
+                            .parseClaimsJws(token)
+                            .getBody();
+                    
                     String user = c.getSubject();
                     String role = (String) c.get("role");
                     
